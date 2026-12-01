@@ -765,6 +765,8 @@ pe-serde = ["pe", "craft-pe/serde"]
 penpot = ["dep:craft-penpot"]
 
 pkcs7 = ["dep:craft-pkcs7"]
+pkcs7-formats = ["pkcs7", "craft-pkcs7/formats"]
+pkcs7-pkcs12-strict = ["pkcs7", "craft-pkcs7/pkcs12-strict"]
 
 platform = ["dep:craft-platform"]
 platform-appearance = ["platform", "craft-platform/appearance"]
