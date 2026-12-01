@@ -82,6 +82,7 @@ dependencies = [
  "cipher 0.5.2",
  "cpubits",
  "cpufeatures 0.3.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -851,6 +852,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
 dependencies = [
  "hybrid-array",
+ "zeroize",
 ]
 
 [[package]]
@@ -1366,8 +1368,10 @@ version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
 dependencies = [
+ "block-buffer 0.12.1",
  "crypto-common 0.2.2",
  "inout 0.2.6",
+ "zeroize",
 ]
 
 [[package]]
@@ -3745,6 +3749,7 @@ dependencies = [
  "bp384",
  "cbc",
  "chrono",
+ "craft-ber",
  "crypto-bigint 0.7.11",
  "des 0.9.0",
  "ecdsa 0.17.0",
@@ -3755,10 +3760,14 @@ dependencies = [
  "p384 0.14.0",
  "p521 0.14.0",
  "pbkdf2",
+ "pkcs12 0.1.0",
  "rc2",
  "ripemd 0.2.0",
  "rsa 0.10.0-rc.18",
+ "scrypt",
+ "sha1 0.10.7",
  "sha1 0.11.0",
+ "sha2 0.10.9",
  "sha2 0.11.1",
  "sha3 0.12.0",
  "thiserror 2.0.21",
@@ -4205,7 +4214,7 @@ dependencies = [
  "p384 0.14.0",
  "pbkdf2",
  "pkcs1 0.8.0",
- "pkcs12",
+ "pkcs12 0.2.0-rc.0",
  "proptest",
  "rcgen",
  "ring",
@@ -5513,6 +5522,7 @@ dependencies = [
  "const-oid 0.10.3",
  "crypto-common 0.2.2",
  "ctutils",
+ "zeroize",
 ]
 
 [[package]]
@@ -10295,6 +10305,21 @@ dependencies = [
 
 [[package]]
 name = "pkcs12"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "695b3df3d3cc1015f12d70235e35b6b79befc5fa7a9b95b951eab1dd07c9efc2"
+dependencies = [
+ "cms 0.2.3",
+ "const-oid 0.9.6",
+ "der 0.7.10",
+ "digest 0.10.7",
+ "spki 0.7.3",
+ "x509-cert 0.2.5",
+ "zeroize",
+]
+
+[[package]]
+name = "pkcs12"
 version = "0.2.0-rc.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9fd993500a1de8a428a2e6cc9a2ec942c99a801a88d58a24fb986c5ad3b767ca"
@@ -11632,6 +11657,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "salsa20"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f874456e72520ff1375a06c588eaf074b0f01f9e9e1aada45bd9b7954a6e42c"
+dependencies = [
+ "cfg-if",
+ "cipher 0.5.2",
+]
+
+[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11660,6 +11695,18 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "scrypt"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d87af57419b594aa23fa95f09f0e06d80d84ba01c26148c43844cad6ff4485f0"
+dependencies = [
+ "cfg-if",
+ "pbkdf2",
+ "salsa20",
+ "sha2 0.11.1",
+]
 
 [[package]]
 name = "sec1"

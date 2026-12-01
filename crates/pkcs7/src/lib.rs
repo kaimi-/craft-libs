@@ -9,6 +9,8 @@
 //!   content encapsulated), with RFC 3161 tokens attached as unsigned attributes.
 //! - [`pkcs12`]: `.p12` / `.pfx` files (RFC 7292), read and written, with the key-derivation
 //!   work a file may ask for capped.
+//! - `pkcs12_strict` (feature `pkcs12-strict`, off by default): a strict `.p12` reader for callers
+//!   that treat the file as hostile, with every limit charged before the work and facts reported.
 //! - [`timestamp`]: RFC 3161 requests, responses and tokens. No transport.
 //! - [`revocation`]: CRLs and OCSP responses, parsed, verified and looked up. Nothing is fetched.
 //! - [`keys`]: digests, public keys (verification) and private keys (signing).
@@ -26,21 +28,35 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+#[cfg(feature = "formats")]
 pub mod cms;
 pub mod der;
+#[cfg(feature = "formats")]
 mod ec512;
 pub mod inspection;
+#[cfg(feature = "formats")]
 pub mod keys;
+#[cfg(feature = "formats")]
 pub mod pkcs12;
+#[cfg(feature = "pkcs12-strict")]
+pub mod pkcs12_strict;
+#[cfg(feature = "formats")]
 pub mod revocation;
+#[cfg(feature = "formats")]
 mod rsa_pad;
+#[cfg(feature = "formats")]
 pub mod timestamp;
+#[cfg(feature = "formats")]
 pub mod x509;
 
 pub use der::Time;
+#[cfg(feature = "formats")]
 pub use keys::{DigestAlg, PrivateKey, PublicKey};
+#[cfg(feature = "formats")]
 pub use pkcs12::DigitalId;
+#[cfg(feature = "formats")]
 pub use timestamp::{TimestampAuthority, TimestampQuery, TimestampToken};
+#[cfg(feature = "formats")]
 pub use x509::{Certificate, Name};
 
 /// What went wrong reading, checking or writing one of these formats.
