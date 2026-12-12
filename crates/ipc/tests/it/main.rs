@@ -9,4 +9,5 @@ mod protocol;
 mod provider_stall;
 mod schemas;
 mod security;
+mod sink_only;
 mod watch;

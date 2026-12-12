@@ -138,6 +138,36 @@ pub struct ServerConfig {
     pub frames: Arc<dyn Frames>,
 }
 
+/// What [`Server::start_sink_only`] needs: [`ServerConfig`] without frames, activation and TCP.
+pub struct SinkConfig {
+    pub app: String,
+    pub app_version: String,
+    pub runtime: Option<RuntimeDir>,
+    pub sink: Arc<dyn ControlSink>,
+}
+
+/// The activation and frames of a sink-only server. No request reaches them: see
+/// [`dispatch::dispatch`].
+struct Absent;
+
+impl Activate for Absent {
+    fn activate(&self, _token: Option<String>, _from_pid: Option<u32>, _open: Option<Value>) -> Activation {
+        Activation::No
+    }
+}
+
+impl Frames for Absent {
+    fn open(&self, _params: &serde_json::Map<String, Value>) -> Result<FrameOpen, LinkError> {
+        Err(LinkError::NotReady("this app has no frames".into()))
+    }
+
+    fn render(&self, _ticket: &str, _header: &Value) -> Result<(Value, Vec<u8>), LinkError> {
+        Err(LinkError::NotReady("this app has no frames".into()))
+    }
+
+    fn close_ticket(&self, _ticket: &str) {}
+}
+
 /// Time and count limits on connections. `Limits::default()` is what the apps run.
 /// Tests shorten the times through [`Server::start_with_limits`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,6 +201,8 @@ impl Default for Limits {
 
 pub(super) struct Hub {
     pub(super) limits: Limits,
+    /// Only the session methods are answered here, and the rest goes to the sink.
+    pub(super) sink_only: bool,
     pub(super) pending: AtomicUsize,
     pub(super) record: InstanceRecord,
     pub(super) sink: Arc<dyn ControlSink>,
@@ -205,20 +237,44 @@ impl Server {
     /// record also carries the bound port (`record.tcp_port()`), and the TCP listener requires the
     /// same `auth` token line as the socket.
     pub fn start(config: ServerConfig) -> Result<Self, LinkError> {
-        Self::start_inner(config, Extensions::default(), Limits::default())
+        Self::start_inner(config, Extensions::default(), Limits::default(), false)
     }
 
     /// Like [`Server::start`], plus the optional parts in [`Extensions`].
     pub fn start_with(config: ServerConfig, extensions: Extensions) -> Result<Self, LinkError> {
-        Self::start_inner(config, extensions, Limits::default())
+        Self::start_inner(config, extensions, Limits::default(), false)
     }
 
     /// Like [`Server::start_with`], with connection limits other than the defaults.
     pub fn start_with_limits(config: ServerConfig, extensions: Extensions, limits: Limits) -> Result<Self, LinkError> {
-        Self::start_inner(config, extensions, limits)
+        Self::start_inner(config, extensions, limits, false)
     }
 
-    fn start_inner(config: ServerConfig, extensions: Extensions, limits: Limits) -> Result<Self, LinkError> {
+    /// Start a server for an app that decides about every request itself.
+    ///
+    /// Only `auth`, `link.hello` and `link.bye` are answered here. Every other method goes to the
+    /// [`ControlSink`] as it came, also the ones this crate answers elsewhere: `events.*`,
+    /// `app.activate`, `frames.open`, `bulk.attach`, the asset methods, and `link.open`, whose
+    /// payload is then not checked and whose files are not looked up. So a peer with the token alone
+    /// gets nothing the app did not decide to give, cannot hold a connection past [`Limits::idle`]
+    /// with a subscription, and cannot make a connection thread wait for a file system.
+    ///
+    /// `link.hello` lists no caps. [`Server::emit`] reaches nobody. There is no TCP listener.
+    pub fn start_sink_only(config: SinkConfig, limits: Limits) -> Result<Self, LinkError> {
+        let config = ServerConfig {
+            app: config.app,
+            app_version: config.app_version,
+            instance: None,
+            runtime: config.runtime,
+            tcp_port: None,
+            sink: config.sink,
+            activate: Arc::new(Absent),
+            frames: Arc::new(Absent),
+        };
+        Self::start_inner(config, Extensions::default(), limits, true)
+    }
+
+    fn start_inner(config: ServerConfig, extensions: Extensions, limits: Limits, sink_only: bool) -> Result<Self, LinkError> {
         let runtime = match config.runtime {
             Some(dir) => dir,
             None => RuntimeDir::resolve()?,
@@ -292,6 +348,7 @@ impl Server {
         };
         let hub = Arc::new(Hub {
             limits,
+            sink_only,
             pending: AtomicUsize::new(0),
             record: record.clone(),
             sink: config.sink,

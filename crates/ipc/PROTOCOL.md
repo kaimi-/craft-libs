@@ -66,8 +66,9 @@ Errors: `protocol_unsupported{server_min, server_max}`. The client must check `p
 equal the instance record. Legacy clients that never call `link.hello` keep today's behaviour.
 
 `caps` is the fixed base set (`events`, `activate`, `link.receive`, `frames`) plus the `caps` array of
-the instance record (`schemas/instance-record.schema.json`), without duplicates. Roles and optional verbs use
-this array. Defined names:
+the instance record (`schemas/instance-record.schema.json`), without duplicates. A server that answers only
+the session methods itself (`Server::start_sink_only`) leaves the base set out: the app decides about
+every other method. Roles and optional verbs use this array. Defined names:
 
 | Cap | Meaning |
 |---|---|

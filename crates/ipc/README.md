@@ -24,6 +24,7 @@
 
 - `server::Limits` holds the connection limits: auth deadline 2 s, started line 10 s, idle 1 h for unsubscribed control connections, 4 unauthenticated of 16.
 - `payload::check_peer_path` is the one path filter: absolute, no NUL, no `..`. The media probe only touches regular files and never opens a FIFO.
+- `Server::start_sink_only(SinkConfig, Limits)` is for an app that decides about every request itself: only `auth`, `link.hello` and `link.bye` are answered in this crate, and all other methods, `link.open` and `events.subscribe` among them, go to the `ControlSink` unchecked.
 - `Server::start_with(config, Extensions { assets, caps })` adds an asset provider and extra caps. `InstanceRecord` keeps `caps` in `extra`. Use `caps()` and `add_cap()`.
 - Discovery: each app writes one JSON record, mode `0600`, into a per-user runtime directory. A lock file held for the life of the app shows whether the owner is alive.
 - Launch: `launch::resolve` finds an app binary (environment, a read-only parse of the launcher's install record, `PATH`, usual install locations). `launch` starts it only when `trust::check_executable` accepts the file.

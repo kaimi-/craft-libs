@@ -21,6 +21,9 @@ pub(super) enum Outcome {
 pub(super) fn dispatch(hub: &Hub, conn_id: u64, sub: &Subscription, first: bool, req: &Request) -> Outcome {
     match req.method.as_str() {
         "link.hello" => continue_result(&req.id, hello(hub, &req.params)),
+        // Before every arm that answers without the app: see `Server::start_sink_only`. `link.bye`
+        // only closes the connection.
+        method if hub.sink_only && method != "link.bye" => forward(hub, method, &req.id, req.params.clone()),
         "events.subscribe" => continue_result(&req.id, subscribe(sub, &req.params)),
         "events.unsubscribe" => {
             events::unsubscribe(sub);
@@ -75,7 +78,8 @@ fn hello(hub: &Hub, params: &Value) -> Result<Value, LinkError> {
         return Err(LinkError::Protocol { server_min: wire::PROTOCOL_MIN, server_max: wire::PROTOCOL_MAX });
     }
     let record = &hub.record;
-    let mut caps: Vec<String> = ["events", "activate", "link.receive", "frames"].iter().map(|c| (*c).to_string()).collect();
+    let base: &[&str] = if hub.sink_only { &[] } else { &["events", "activate", "link.receive", "frames"] };
+    let mut caps: Vec<String> = base.iter().map(|c| (*c).to_string()).collect();
     for cap in record.caps() {
         if !caps.contains(&cap) {
             caps.push(cap);
