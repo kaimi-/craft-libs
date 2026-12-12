@@ -292,3 +292,22 @@ fn an_auth_line_split_across_the_read_poll_is_kept() {
     drop(server);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The accept thread pauses longer the longer nobody connects. After a quiet time that reaches its
+/// longest pause, a client still gets in, gets its answer, and a second one does too.
+#[test]
+fn a_server_that_was_quiet_still_accepts() {
+    let (server, socket, token, dir) = boot("quiet");
+    std::thread::sleep(Duration::from_millis(700));
+    for _ in 0..2 {
+        let mut stream = UnixStream::connect(&socket).unwrap();
+        stream.write_all(auth_line(&token).as_bytes()).unwrap();
+        stream.write_all(HELLO.as_bytes()).unwrap();
+        arm_read_timeout(&stream, 60);
+        let mut lines = BufReader::new(&stream).lines();
+        assert!(lines.next().unwrap().unwrap().contains("authenticated"));
+        assert!(lines.next().unwrap().unwrap().contains("\"protocol\":1"));
+    }
+    server.shutdown().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

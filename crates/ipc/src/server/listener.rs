@@ -26,6 +26,13 @@ use crate::wire::{self, LineReader, MAX_LINE};
 
 const READ_POLL: Duration = Duration::from_millis(250);
 const REFUSE_WRITE: Duration = Duration::from_secs(2);
+/// The first pause of the accept thread after a look that found no connection.
+const ACCEPT_WAIT_MIN: Duration = Duration::from_millis(10);
+/// Its longest pause. A server that nobody connects to looks 5 times a second instead of 100: at 100
+/// it costs close to 1 % of a core and keeps a laptop's CPU from sleeping. It bounds two more things:
+/// how much later the first connection after a quiet time is accepted, and how long this thread takes
+/// to see the stop flag. Keep it below [`READ_POLL`], so a stop waits for no more than it did.
+const ACCEPT_WAIT_MAX: Duration = Duration::from_millis(200);
 
 pub(super) fn bind(runtime: &RuntimeDir, app: &str, pid: u32) -> Result<Listener, LinkError> {
     #[cfg(unix)]
@@ -107,7 +114,31 @@ fn windows_user() -> Option<String> {
     if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
 }
 
+/// How long the accept thread pauses after a look that found nothing: twice as long each time, up to
+/// [`ACCEPT_WAIT_MAX`], and from [`ACCEPT_WAIT_MIN`] again after a connection, because a client that
+/// connects often opens another connection soon after (frames, a reconnect).
+struct AcceptWait {
+    next: Duration,
+}
+
+impl AcceptWait {
+    fn new() -> Self {
+        Self { next: ACCEPT_WAIT_MIN }
+    }
+
+    fn connected(&mut self) {
+        self.next = ACCEPT_WAIT_MIN;
+    }
+
+    fn quiet(&mut self) -> Duration {
+        let now = self.next;
+        self.next = now.saturating_mul(2).min(ACCEPT_WAIT_MAX);
+        now
+    }
+}
+
 pub(super) fn accept_loop(listener: Listener, tcp: Option<BoundTcp>, hub: Arc<Hub>) {
+    let mut wait = AcceptWait::new();
     while !hub.stop.load(Ordering::SeqCst) {
         reap(&hub);
         let mut busy = false;
@@ -128,8 +159,10 @@ pub(super) fn accept_loop(listener: Listener, tcp: Option<BoundTcp>, hub: Arc<Hu
             busy = true;
             accept_tcp(stream, &hub);
         }
-        if !busy {
-            std::thread::sleep(Duration::from_millis(10));
+        if busy {
+            wait.connected();
+        } else {
+            std::thread::sleep(wait.quiet());
         }
     }
 }
@@ -596,6 +629,30 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_quiet_server_looks_less_and_less_often() {
+        let mut wait = AcceptWait::new();
+        let pauses: Vec<u128> = (0..7).map(|_| wait.quiet().as_millis()).collect();
+        assert_eq!(pauses, [10, 20, 40, 80, 160, 200, 200]);
+    }
+
+    #[test]
+    fn a_connection_makes_the_server_look_often_again() {
+        let mut wait = AcceptWait::new();
+        for _ in 0..20 {
+            wait.quiet();
+        }
+        wait.connected();
+        assert_eq!(wait.quiet(), ACCEPT_WAIT_MIN);
+    }
+
+    /// A stop joins the accept thread and the connection threads. The accept thread must not be the
+    /// slowest of them.
+    #[test]
+    fn the_longest_accept_pause_is_below_the_read_poll() {
+        assert!(ACCEPT_WAIT_MAX < READ_POLL);
     }
 
     type Writer = Arc<std::sync::Mutex<Box<dyn Write + Send>>>;
