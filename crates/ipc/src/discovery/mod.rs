@@ -9,3 +9,4 @@ pub use record::{Discovery, DocInfo, Endpoint, InstanceRecord, Protocol, valid_a
 pub(crate) use dir::ensure_private_dir;
 #[cfg(unix)]
 pub(crate) use dir::{current_euid, enforce_mode};
+pub(crate) use record::Claim;

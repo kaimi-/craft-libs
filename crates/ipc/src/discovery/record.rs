@@ -1,11 +1,17 @@
 //! Instance records. A live process holds `<app>-<pid>.lock`. `scan` deletes
 //! the record, the socket, and the lock when `try_lock` acquires that file.
+//!
+//! Scans run at any moment, also in the middle of another process's start. Two rules keep them from
+//! taking a starting instance for a dead one: an instance takes its lock before it has a socket or
+//! a record, and only the holder of that lock deletes any of the instance's files. A lock counts
+//! only while its file is still the one at the path ([`take_lock`]): the file may have been deleted
+//! between opening and locking it, and a lock on a deleted file excludes nobody.
 
 use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -243,38 +249,84 @@ impl std::fmt::Debug for Discovery {
     }
 }
 
+/// How long [`Claim::take`] tries to get the lock. A scan holds the lock of an instance only while it
+/// deletes that instance's files, so a lock that stays held belongs to a live one.
+const CLAIM_WAIT: Duration = Duration::from_secs(1);
+const CLAIM_PAUSE: Duration = Duration::from_millis(5);
+
+/// The lock of an instance that is starting and has no record yet. While it is held, no scan touches
+/// the instance's files. Drop deletes the lock file again.
+pub(crate) struct Claim {
+    dir: PathBuf,
+    stem: String,
+    /// `None` once the lock has gone to a [`Discovery`].
+    lock: Option<File>,
+}
+
+impl Claim {
+    /// Take `<app>-<pid>.lock`. [`LinkError::Busy`] when a live instance keeps it.
+    pub(crate) fn take(dir: &RuntimeDir, app: &str, pid: u32) -> Result<Self, LinkError> {
+        // The name becomes part of a path.
+        if !valid_app_name(app) {
+            return Err(LinkError::Invalid(format!("app {app:?} does not match the record pattern")));
+        }
+        let stem = format!("{app}-{pid}");
+        let lock_path = dir.path().join(format!("{stem}.lock"));
+        let until = Instant::now() + CLAIM_WAIT;
+        loop {
+            if let Taken::Yes(lock) = take_lock(&lock_path, true)? {
+                let claim = Self { dir: dir.path().to_path_buf(), stem, lock: Some(lock) };
+                #[cfg(unix)]
+                crate::discovery::enforce_mode(&lock_path, 0o600)?;
+                return Ok(claim);
+            }
+            if Instant::now() >= until {
+                return Err(LinkError::Busy(format!("{stem} is already live")));
+            }
+            std::thread::sleep(CLAIM_PAUSE);
+        }
+    }
+
+    /// Delete what an earlier process with this name and pid left, except the socket `keep`.
+    pub(crate) fn clear(&self, keep: Option<&Path>) -> Result<(), LinkError> {
+        clear_payload(&self.dir, &self.stem, keep)
+    }
+
+    /// Write the record, which makes the instance visible to a scan.
+    pub(crate) fn publish(mut self, record: InstanceRecord) -> Result<Discovery, LinkError> {
+        record.validate()?;
+        if self.stem != format!("{}-{}", record.app, record.pid) {
+            return Err(LinkError::Invalid("the record is not of the instance that was claimed".into()));
+        }
+        let bytes = serde_json::to_vec(&record)?;
+        write_atomic(&self.dir, &self.stem, &bytes)?;
+        match self.lock.take() {
+            Some(lock) => Ok(Discovery { dir: self.dir.clone(), stem: self.stem.clone(), record, lock }),
+            None => Err(LinkError::NotReady("the lock is gone".into())),
+        }
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        // Deleted while it is still held, so nobody can have taken it.
+        if self.lock.is_some() {
+            let _ = std::fs::remove_file(self.dir.join(format!("{}.lock", self.stem)));
+        }
+    }
+}
+
 impl Discovery {
     /// Write the record and hold `<app>-<pid>.lock` until drop.
     ///
-    /// `try_lock` is the acquire. A successful `try_lock` is the same exclusive
-    /// lock as `File::lock`, and it returns [`LinkError::Busy`] when a live
-    /// process already holds the file instead of waiting.
+    /// [`LinkError::Busy`] when a live process keeps the lock. The socket in the record may be bound
+    /// already and is left alone; [`crate::server::Server`] binds it after taking the lock, so that
+    /// no scan removes it in between.
     pub fn publish(dir: &RuntimeDir, record: InstanceRecord) -> Result<Self, LinkError> {
         record.validate()?;
-        let stem = format!("{}-{}", record.app, record.pid);
-        let lock_path = dir.path().join(format!("{stem}.lock"));
-        let mut opts = OpenOptions::new();
-        opts.read(true).write(true).create(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let lock = opts.open(&lock_path)?;
-        #[cfg(unix)]
-        crate::discovery::enforce_mode(&lock_path, 0o600)?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
-                return Err(LinkError::Busy(format!("{stem} is already live")));
-            }
-            Err(TryLockError::Error(err)) => return Err(err.into()),
-        }
-        let keep = unix_path(&record);
-        clear_payload(dir.path(), &stem, keep.as_deref())?;
-        let bytes = serde_json::to_vec(&record)?;
-        write_atomic(dir.path(), &stem, &bytes)?;
-        Ok(Self { dir: dir.path().to_path_buf(), stem, record, lock })
+        let claim = Claim::take(dir, &record.app, record.pid)?;
+        claim.clear(unix_path(&record).as_deref())?;
+        claim.publish(record)
     }
 
     pub fn record(&self) -> &InstanceRecord {
@@ -341,26 +393,100 @@ fn accept_stem(stem: &str) -> Option<String> {
     Some(stem.to_string())
 }
 
+/// What [`take_lock`] found.
+enum Taken {
+    Yes(File),
+    /// Another open file holds the lock.
+    Held,
+    /// No lock file is at the path, or another one than the file that was opened.
+    Gone,
+}
+
+/// Open the lock file at `path`, made when it is missing and `create` is set, and take its lock.
+fn take_lock(path: &Path, create: bool) -> Result<Taken, LinkError> {
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(create);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let lock = match opts.open(path) {
+        Ok(lock) => lock,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound && !create => return Ok(Taken::Gone),
+        Err(err) => return Err(err.into()),
+    };
+    lock_opened(lock, path)
+}
+
+/// Take the lock of `lock`, opened at `path` a moment ago.
+///
+/// The file can have been deleted since, and a new one made. A lock on the deleted file is worth
+/// nothing, so the path is looked at again once the lock is held. From then on nobody else deletes
+/// the file, because only a holder does.
+fn lock_opened(lock: File, path: &Path) -> Result<Taken, LinkError> {
+    match lock.try_lock() {
+        Ok(()) if is_at(&lock, path)? => Ok(Taken::Yes(lock)),
+        Ok(()) => Ok(Taken::Gone),
+        Err(TryLockError::WouldBlock) => Ok(Taken::Held),
+        Err(TryLockError::Error(err)) => Err(err.into()),
+    }
+}
+
+/// Whether `file` is the file at `path` now.
+fn is_at(file: &File, path: &Path) -> Result<bool, LinkError> {
+    let there = match std::fs::metadata(path) {
+        Ok(there) => there,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err.into()),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let here = file.metadata()?;
+        Ok((here.dev(), here.ino()) == (there.dev(), there.ino()))
+    }
+    // The standard library has no stable file identity here. That the path exists is enough for the
+    // process that makes the file, since nobody else makes it.
+    #[cfg(not(unix))]
+    {
+        let _ = (file, there);
+        Ok(true)
+    }
+}
+
 fn settle(dir: &Path, stem: &str) -> Result<Option<InstanceRecord>, LinkError> {
     let lock_path = dir.join(format!("{stem}.lock"));
-    let json_path = dir.join(format!("{stem}.json"));
-    if lock_path.is_file() {
-        let lock = OpenOptions::new().read(true).write(true).open(&lock_path)?;
-        match lock.try_lock() {
-            Err(TryLockError::WouldBlock) => return read_live(&json_path),
-            Err(TryLockError::Error(err)) => return Err(err.into()),
-            Ok(()) => {
-                reap_dead(dir, stem, &lock)?;
-                return Ok(None);
-            }
+    if std::fs::symlink_metadata(&lock_path).is_ok_and(|meta| !meta.is_file()) {
+        return Ok(None);
+    }
+    match take_lock(&lock_path, false)? {
+        Taken::Gone if has_payload(dir, stem)? => settle_without_lock(dir, stem, &lock_path),
+        taken => settle_taken(dir, stem, taken),
+    }
+}
+
+/// Files without a lock file are left over too, but an instance may have started since the look that
+/// found no lock file. So they are deleted under a lock like the others, made for that.
+fn settle_without_lock(dir: &Path, stem: &str, lock_path: &Path) -> Result<Option<InstanceRecord>, LinkError> {
+    settle_taken(dir, stem, take_lock(lock_path, true)?)
+}
+
+fn settle_taken(dir: &Path, stem: &str, taken: Taken) -> Result<Option<InstanceRecord>, LinkError> {
+    match taken {
+        Taken::Held => read_live(&dir.join(format!("{stem}.json"))),
+        Taken::Yes(lock) => {
+            reap_dead(dir, stem, &lock)?;
+            Ok(None)
         }
+        // It ended, or is starting again, while this looked.
+        Taken::Gone => Ok(None),
     }
-    if json_path.exists() || dir.join(format!("{stem}.sock")).exists() {
-        clear_payload(dir, stem, None)?;
-    } else {
-        remove_tmps(dir, stem)?;
-    }
-    Ok(None)
+}
+
+/// Whether the instance has any file but the lock.
+fn has_payload(dir: &Path, stem: &str) -> Result<bool, LinkError> {
+    Ok(dir.join(format!("{stem}.json")).exists() || dir.join(format!("{stem}.sock")).exists() || !tmps(dir, stem)?.is_empty())
 }
 
 fn read_live(json_path: &Path) -> Result<Option<InstanceRecord>, LinkError> {
@@ -422,16 +548,23 @@ fn clear_payload(dir: &Path, stem: &str, keep: Option<&Path>) -> Result<(), Link
 }
 
 fn remove_tmps(dir: &Path, stem: &str) -> Result<(), LinkError> {
+    for path in tmps(dir, stem)? {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+fn tmps(dir: &Path, stem: &str) -> Result<Vec<PathBuf>, LinkError> {
     let prefix = format!(".{stem}.");
-    let entries = std::fs::read_dir(dir)?;
-    for entry in entries {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let Some(name) = entry.file_name().into_string().ok() else { continue };
         if name.starts_with(&prefix) && name.ends_with(".tmp") {
-            std::fs::remove_file(entry.path())?;
+            found.push(entry.path());
         }
     }
-    Ok(())
+    Ok(found)
 }
 
 #[cfg(unix)]
@@ -556,6 +689,58 @@ mod tests {
         assert!(Discovery::scan(&dir).unwrap().is_empty());
         assert!(!Path::new(&sock).exists(), "scan removes the socket once the lock is free");
         drop(listener);
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    /// A scan opened the lock file, and before it took the lock the instance ended and started again.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_on_a_deleted_file_is_no_lock() {
+        let _no_fork = crate::SPAWN_GUARD.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (path, dir) = scratch("gone");
+        let lock_path = dir.lock_file("effectcraft", 4242);
+        let opened = File::create(&lock_path).unwrap();
+        std::fs::remove_file(&lock_path).unwrap();
+        assert!(matches!(lock_opened(opened.try_clone().unwrap(), &lock_path).unwrap(), Taken::Gone), "nothing is there");
+        let endpoint = dir.unix_endpoint("effectcraft", 4242).unwrap();
+        let held = Discovery::publish(&dir, InstanceRecord::new("effectcraft", "0.8.3", 4242, endpoint).unwrap()).unwrap();
+        assert!(matches!(lock_opened(opened, &lock_path).unwrap(), Taken::Gone), "another file is there");
+        assert_eq!(Discovery::scan(&dir).unwrap().len(), 1);
+        drop(held);
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    /// A scan found no lock file, and before it deleted the rest the instance had started.
+    #[test]
+    fn files_without_a_lock_file_are_deleted_only_under_a_lock() {
+        let _no_fork = crate::SPAWN_GUARD.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (path, dir) = scratch("late");
+        let lock_path = dir.lock_file("effectcraft", 4242);
+        let json_path = dir.record_file("effectcraft", 4242);
+        let stem = "effectcraft-4242";
+        let endpoint = dir.unix_endpoint("effectcraft", 4242).unwrap();
+        let held = Discovery::publish(&dir, InstanceRecord::new("effectcraft", "0.8.3", 4242, endpoint).unwrap()).unwrap();
+        let found = settle_without_lock(dir.path(), stem, &lock_path).unwrap();
+        assert_eq!(found.map(|record| record.pid), Some(4242), "it is a live one by now");
+        assert!(json_path.exists() && lock_path.exists());
+        // The lock file went with nobody behind it: the rest is left over, and goes too.
+        drop(held);
+        std::fs::remove_file(&lock_path).unwrap();
+        assert!(Discovery::scan(&dir).unwrap().is_empty());
+        assert!(!json_path.exists() && !lock_path.exists());
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    fn a_claim_that_comes_to_nothing_leaves_nothing() {
+        let _no_fork = crate::SPAWN_GUARD.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (path, dir) = scratch("claim");
+        let claim = Claim::take(&dir, "effectcraft", 4242).unwrap();
+        assert!(Discovery::scan(&dir).unwrap().is_empty());
+        assert!(dir.lock_file("effectcraft", 4242).exists(), "a scan leaves the lock of a starting instance");
+        drop(claim);
+        assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0);
+        assert!(Claim::take(&dir, "../effectcraft", 4242).is_err(), "the name is part of a path");
         let _ = std::fs::remove_dir_all(&path);
     }
 
