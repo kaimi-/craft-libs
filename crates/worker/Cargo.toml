@@ -1,0 +1,11 @@
+[package]
+name = "craft-worker"
+description = "A worker process and the length-prefixed frames it exchanges with its parent over standard input and output. Std only, no OS confinement."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
