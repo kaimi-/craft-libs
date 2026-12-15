@@ -36,6 +36,10 @@ impl<S: Sink> Sink for ExitOnEnd<S> {
 /// that is how a worker dies with its parent, on every platform, without polling. An input that
 /// breaks the framing (a length over the bound, an unknown kind, an I/O error) leaves the stream
 /// unusable, so the process exits with `violation_code`. The sink only ever receives frames.
+///
+/// While the sink waits (in `ready` or `send`) the reader does not read, so the end of input, the
+/// parent's death, goes unseen until the sink frees up. Use a sink that never waits, for example a
+/// closure that treats a full channel as a violation.
 pub fn input<B, S>(bound: B, sink: S, eof_code: i32, violation_code: i32) -> io::Result<JoinHandle<()>>
 where
     B: Fn(u8) -> Option<u32> + Send + 'static,
