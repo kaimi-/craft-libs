@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-worker (new)
+
+- A worker process and the length-prefixed frames it exchanges with its parent over standard input and output: `FrameWriter`, `run_reader`/`spawn_reader` with a per-kind length bound checked before allocation, `bounded` inbox, `spawn` and `WorkerChild` (a `kill` that never blocks), and `child::input` that ends the process when its parent's pipe closes. Std only.
+
 ### craft-ui-widgets
 
 - `Select::mixed_label` sets the word a select shows while its value is mixed; without it the select keeps the
