@@ -11,6 +11,10 @@ use crate::support::{GENEROUS, next_frame, options, start, wait_until, worker_pr
 const EOF_CODE: i32 = 7;
 const VIOLATION_CODE: i32 = 9;
 
+fn reap(child: &WorkerChild) -> std::process::ExitStatus {
+    child.wait_after_kill(GENEROUS).unwrap().expect("the killed worker was reaped within the bound")
+}
+
 fn exit_code(child: &WorkerChild) -> Option<i32> {
     wait_until("the worker to exit", || child.try_wait().unwrap().is_some());
     child.try_wait().unwrap().unwrap().code()
@@ -35,7 +39,7 @@ fn frames_go_to_the_worker_and_come_back() {
     let c = next_frame(&inbox);
     assert_eq!((c.kind, c.payload), (3, big));
     sender.join().unwrap();
-    child.wait_after_kill().unwrap();
+    reap(&child);
 }
 
 #[test]
@@ -71,10 +75,10 @@ fn try_wait_before_and_after_exit_and_kill_after_exit_is_fine() {
 #[test]
 fn wait_after_kill_reaps_a_running_worker_and_again_after() {
     let (child, inbox) = start("deaf", &options(), 2);
-    let status = child.wait_after_kill().unwrap();
+    let status = reap(&child);
     assert!(!status.success());
     assert_eq!(child.try_wait().unwrap(), Some(status));
-    assert!(child.wait_after_kill().is_ok());
+    assert_eq!(child.wait_after_kill(GENEROUS).unwrap(), Some(status));
     assert_eq!(inbox.recv_timeout(GENEROUS), Ok(Item::End(EndReason::Clean)), "the output closed with the worker");
 }
 
@@ -82,7 +86,7 @@ fn wait_after_kill_reaps_a_running_worker_and_again_after() {
 fn try_kill_acts_when_the_lock_is_free() {
     let (child, _inbox) = start("deaf", &options(), 2);
     assert!(child.try_kill().is_some());
-    child.wait_after_kill().unwrap();
+    reap(&child);
 }
 
 #[test]
@@ -97,7 +101,7 @@ fn kill_ends_a_write_blocked_on_a_worker_that_does_not_read() {
     std::thread::spawn(move || tx.send(blocked.join().unwrap()).ok());
     let result = rx.recv_timeout(GENEROUS).expect("the blocked write returned after kill");
     assert!(result.is_err());
-    let status = child.wait_after_kill().unwrap();
+    let status = reap(&child);
     assert!(!status.success());
     assert!(child.writer().write_frame(1, b"x").is_err());
 }
@@ -107,7 +111,7 @@ fn the_output_is_taken_once() {
     let child = spawn(&worker_program("deaf"), &options()).unwrap();
     assert!(child.take_output().is_some());
     assert!(child.take_output().is_none());
-    child.wait_after_kill().unwrap();
+    reap(&child);
 }
 
 #[test]
@@ -130,12 +134,12 @@ fn the_environment_is_emptied_but_for_the_kept_variables_and_the_directory_is_se
     assert!(names.is_subset(&allowed), "the worker saw {names:?}");
     assert_eq!(names.contains("PATH"), std::env::var_os("PATH").is_some());
     assert_eq!(std::path::PathBuf::from(String::from_utf8(cwd.payload).unwrap()).canonicalize().unwrap(), dir);
-    child.wait_after_kill().unwrap();
+    reap(&child);
 
     let (bare, inbox) = start("info", &options(), 2);
     let _ = next_frame(&inbox);
     assert!(next_frame(&inbox).payload.is_empty(), "no variable is kept by default");
-    bare.wait_after_kill().unwrap();
+    reap(&bare);
 }
 
 #[cfg(unix)]
@@ -146,7 +150,7 @@ fn the_worker_holds_no_descriptor_but_0_1_and_2() {
     let (child, inbox) = start("fds", &options(), 2);
     let list = String::from_utf8(next_frame(&inbox).payload).unwrap();
     assert!(list.is_empty(), "the worker holds descriptors: {list}");
-    child.wait_after_kill().unwrap();
+    reap(&child);
 }
 
 #[cfg(unix)]
@@ -175,4 +179,15 @@ fn the_worker_exits_when_its_parent_is_killed() {
     middle.kill().unwrap();
     middle.wait().unwrap();
     wait_until("the worker to end after its parent was killed", || process_gone(pid));
+}
+
+#[test]
+fn a_zero_wait_after_kill_returns_at_once_and_the_reap_still_comes() {
+    let (child, _inbox) = start("deaf", &options(), 2);
+    // Either already reaped or not yet; the kill was sent in both cases.
+    let first = child.wait_after_kill(Duration::ZERO).unwrap();
+    let status = reap(&child);
+    if let Some(early) = first {
+        assert_eq!(early, status);
+    }
 }

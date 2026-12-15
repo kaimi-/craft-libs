@@ -3,7 +3,7 @@ use std::io;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::frame::FrameWriter;
 
@@ -125,16 +125,24 @@ impl WorkerChild {
         self.lock().try_wait()
     }
 
-    /// Kills the child if it still runs, then reaps it. The lock is taken only for each `try_wait`,
-    /// so a concurrent `kill` is never held up.
-    pub fn wait_after_kill(&self) -> io::Result<ExitStatus> {
+    /// Kills the child if it still runs, then waits up to `within` for it to be reaped: `Some(status)`
+    /// once it is, `None` if it is still not (the kill was sent; a later `try_wait` can still reap it).
+    /// The lock is taken only for each `try_wait`, so a concurrent `kill` is never held up, and a child
+    /// that cannot be reaped (for example one in uninterruptible sleep) cannot hold the caller longer
+    /// than `within`. Calling it again after the reap returns the status again.
+    pub fn wait_after_kill(&self, within: Duration) -> io::Result<Option<ExitStatus>> {
         self.kill()?;
+        let deadline = Instant::now().checked_add(within);
         let mut pause = Duration::from_micros(200);
         loop {
             if let Some(status) = self.try_wait()? {
-                return Ok(status);
+                return Ok(Some(status));
             }
-            std::thread::sleep(pause);
+            let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+            if left.is_some_and(|l| l.is_zero()) {
+                return Ok(None);
+            }
+            std::thread::sleep(left.map_or(pause, |l| pause.min(l)));
             pause = (pause * 2).min(Duration::from_millis(10));
         }
     }
