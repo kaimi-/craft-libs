@@ -5,6 +5,7 @@ pub const DOMAIN_MAX_BYTES: usize = 128;
 
 /// Why a string is not a domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DomainError {
     /// No bytes.
     Empty,

@@ -8,6 +8,7 @@ use crate::domain::DomainError;
 
 /// Why a file was not read.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FileError {
     /// Not a regular file (a directory, a FIFO, a device).
     NotRegular,

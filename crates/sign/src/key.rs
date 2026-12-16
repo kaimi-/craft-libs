@@ -83,6 +83,7 @@ impl fmt::Debug for Fingerprint {
 
 /// Why a text is not a key's text form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KeyTextError {
     /// It does not start with `ed25519:`.
     Prefix,

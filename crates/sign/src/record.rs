@@ -10,6 +10,7 @@ const ALGORITHM: &str = "ed25519";
 
 /// What is wrong with a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LineProblem {
     /// The record ends before this line.
     Missing,
@@ -37,6 +38,7 @@ impl fmt::Display for LineProblem {
 
 /// Why a record was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RecordError {
     /// `craft-signature v<N>` with N not 1; read before the size, so a later, larger record
     /// reads as "needs a newer version".
@@ -80,6 +82,7 @@ impl std::error::Error for RecordError {}
 
 /// Why a record did not verify.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VerifyError {
     /// The record is refused.
     Record(RecordError),

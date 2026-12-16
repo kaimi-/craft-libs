@@ -14,6 +14,7 @@ const MAGIC: &[u8] = b"craft-signing-key v";
 
 /// Why a key could not be made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KeyError {
     /// The system's random source failed.
     Random,
@@ -34,6 +35,7 @@ impl std::error::Error for KeyError {}
 
 /// Why key file bytes were refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KeyFileError {
     /// More than [`KEY_FILE_MAX_BYTES`] bytes.
     TooLong { bytes: usize },
