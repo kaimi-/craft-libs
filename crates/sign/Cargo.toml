@@ -1,0 +1,22 @@
+[package]
+name = "craft-sign"
+description = "Ed25519 detached signatures: a domain-separated message, a strict text record, fingerprints, key files and bounded non-blocking file reads, framed over ring."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[features]
+# Generating keys, key files and signing. Verification needs no feature.
+sign = []
+
+[dependencies]
+base64 = "0.23"
+ring = "0.17"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true

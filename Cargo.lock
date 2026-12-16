@@ -4367,6 +4367,15 @@ name = "craft-shx"
 version = "0.1.0"
 
 [[package]]
+name = "craft-sign"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "libc",
+ "ring",
+]
+
+[[package]]
 name = "craft-silhouette-studio"
 version = "0.1.0"
 dependencies = [

@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-sign (new)
+
+- Ed25519 detached signatures over `ring`: a `Message` that holds the domain, a zero byte and the payload in one buffer, a strict five-line `Record` (format v1, at most 512 bytes, the version read before the size) and `verify`, `PublicKey` with its `ed25519:` text form and an algorithm-bound `Fingerprint`, bounded non-blocking reads of the signed file and its record, and, with the `sign` feature, `SigningKey`, `KeyFile` and signing.
+
 ### craft-flow and craft-html
 
 - A text highlight is now a highlight rather than a background colour. `craft_flow::Fmt` gains a
