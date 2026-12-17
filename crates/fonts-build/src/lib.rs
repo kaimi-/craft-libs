@@ -48,6 +48,10 @@
 //! `Embed::documents(&["Noto Sans", "Shippori Mincho"])`: nothing is embedded for documents
 //! unless the app names it.
 //!
+//! A named Latin face an app draws its interface in, such as `Embed::latin_faces(&[("Inter", "Regular"),
+//! ("Inter", "SemiBold")])`, is read from the checkout's opt-in `fonts/latin-manifest.txt`, as
+//! [`Embed::tab_face`] reads the tab-title face; the names are errors when required and missing.
+//!
 //! Web builds can serve the faces beside the wasm instead: [`Embed::serve`] copies the selected
 //! files into a directory and writes a table of [`ServedFace`]s, which carry a URL in place of the
 //! bytes, for the app to fetch the faces it needs at run time.

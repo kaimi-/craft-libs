@@ -706,3 +706,152 @@ fn a_required_tab_hash_mismatch_names_the_latin_manifest() {
         other => panic!("{other:?}"),
     }
 }
+
+/// A checkout with one main face, and a Latin manifest with Inter Regular, Inter SemiBold and Lato Regular.
+fn latin_checkout(scratch: &Scratch) -> PathBuf {
+    let dir = checkout(scratch, &[("Noto Sans Arabic", "Arab", "", tiny_font(&[(0x627, 0x627, None)], &[]))]);
+    std::fs::write(dir.join("fonts/OFL.txt"), b"licence").unwrap();
+    for file in ["inter-regular", "inter-semibold", "lato", "condensed"] {
+        std::fs::write(dir.join(format!("fonts/{file}.ttf")), tiny_font(&[(0x41, 0x5A, None)], &[])).unwrap();
+    }
+    std::fs::write(
+        dir.join("fonts/latin-manifest.txt"),
+        latin_row("Inter", "Regular", "inter-regular") + &latin_row("Inter", "SemiBold", "inter-semibold") + &latin_row("Lato", "Regular", "lato"),
+    )
+    .unwrap();
+    dir
+}
+
+fn latin_row(family: &str, style: &str, file: &str) -> String {
+    format!("{family} | {style} | fonts/{file}.ttf | Latn | OFL-1.1 | fonts/OFL.txt | 00 | src\n")
+}
+
+const INTER: &[(&str, &str)] = &[("Inter", "Regular"), ("Inter", "SemiBold")];
+
+/// `Embed::latin_faces` embeds only the named rows of `fonts/latin-manifest.txt`, with the role the line gives (none).
+/// Scripts and the filter do not apply to them, and they stand in for no main face or script.
+#[test]
+fn named_latin_faces_come_from_the_latin_manifest_without_a_role() {
+    let scratch = Scratch::new("latin-faces");
+    let dir = latin_checkout(&scratch);
+    let r = run(Embed::new().latin_faces(INTER), Some(&dir), Some("1"));
+    assert_eq!(r.result.as_ref().unwrap(), &["Noto Sans Arabic Regular", "Inter Regular", "Inter SemiBold"]);
+    assert!(r.table.contains(r#"family: "Inter", style: "SemiBold""#) && !r.table.contains("Lato"), "{}", r.table);
+    assert!(!r.table.contains("role: Some"), "{}", r.table);
+    let latin = dir.join("fonts/latin-manifest.txt");
+    assert!(r.cargo.iter().any(|l| l == &format!("cargo::rerun-if-changed={}", latin.display())), "{:?}", r.cargo);
+    // Scripts and the filter narrow only the main manifest's faces.
+    let r = run(Embed::new().scripts(&["Arab"]).filter(|f| f.has_script("Arab")).latin_faces(INTER), Some(&dir), Some("1"));
+    assert_eq!(r.result.as_ref().unwrap(), &["Noto Sans Arabic Regular", "Inter Regular", "Inter SemiBold"]);
+    // They count for no required script, and for no main face.
+    let r = run(Embed::new().scripts(&["Arab", "Latn"]).latin_faces(INTER), Some(&dir), Some("1"));
+    assert!(matches!(&r.result, Err(Error::MissingScripts { scripts, .. }) if scripts == &["Latn"]), "{:?}", r.result);
+    let r = run(Embed::new().scripts(&["Latn"]).latin_faces(INTER), Some(&dir), Some("1"));
+    assert!(matches!(&r.result, Err(Error::NoFaces { .. })), "{:?}", r.result);
+    // A name listed twice is embedded once.
+    let r = run(Embed::new().latin_faces(INTER).latin_faces(&[("Inter", "Regular")]), Some(&dir), None);
+    assert_eq!(r.result.as_ref().unwrap(), &["Noto Sans Arabic Regular", "Inter Regular", "Inter SemiBold"]);
+    // Without the call nothing changes.
+    let r = run(Embed::new(), Some(&dir), Some("1"));
+    assert_eq!(r.result.as_ref().unwrap(), &["Noto Sans Arabic Regular"]);
+}
+
+/// A name the Latin manifest has no row for is a warning and the other faces still embed; required, it is an error,
+/// because the app asked for the face by name.
+#[test]
+fn a_latin_face_without_a_row_is_a_warning_and_an_error_when_required() {
+    let scratch = Scratch::new("latin-no-row");
+    let dir = latin_checkout(&scratch);
+    let wanted = [("Inter", "Regular"), ("Inter", "Bold")];
+    let r = run(Embed::new().latin_faces(&wanted), Some(&dir), None);
+    assert_eq!(r.result.as_ref().unwrap(), &["Noto Sans Arabic Regular", "Inter Regular"]);
+    assert!(warnings(&r).iter().any(|w| w.contains("not embedding Inter Bold") && w.contains("has no Inter Bold row")), "{:?}", r.cargo);
+    let r = run(Embed::new().latin_faces(&wanted), Some(&dir), Some("1"));
+    assert!(
+        matches!(&r.result, Err(Error::MissingFace { family, style, .. }) if (family.as_str(), style.as_str()) == ("Inter", "Bold")),
+        "{:?}",
+        r.result
+    );
+}
+
+/// No Latin manifest: the other faces and a warning, an error when required.
+#[test]
+fn latin_faces_without_a_latin_manifest() {
+    let scratch = Scratch::new("latin-no-manifest");
+    let dir = latin_checkout(&scratch);
+    std::fs::remove_file(dir.join("fonts/latin-manifest.txt")).unwrap();
+    let r = run(Embed::new().latin_faces(INTER), Some(&dir), None);
+    assert_eq!(r.result.as_ref().unwrap(), &["Noto Sans Arabic Regular"]);
+    assert!(
+        warnings(&r).iter().any(|w| w.contains("not embedding Inter Regular") && w.contains("latin-manifest.txt does not exist")),
+        "{:?}",
+        r.cargo
+    );
+    assert!(r.cargo.iter().any(|l| l == &format!("cargo::rerun-if-changed={}", dir.join("fonts").display())), "{:?}", r.cargo);
+    let r = run(Embed::new().latin_faces(INTER), Some(&dir), Some("1"));
+    assert!(matches!(&r.result, Err(Error::Read { path, .. }) if path == &dir.join("fonts/latin-manifest.txt")), "{:?}", r.result);
+}
+
+/// A manifest that does not parse, and a row whose file is missing or outside the checkout, follow the tab face's rules.
+#[test]
+fn broken_latin_rows_are_warnings_and_errors_when_required() {
+    let scratch = Scratch::new("latin-broken");
+    let dir = latin_checkout(&scratch);
+    let latin = dir.join("fonts/latin-manifest.txt");
+    let outside = "Inter | Regular | ../outside.ttf | Latn | OFL-1.1 | fonts/OFL.txt | 00 | src\n".to_owned();
+    for broken in ["Inter | Regular | fonts/inter-regular.ttf\n".to_owned(), latin_row("Inter", "Regular", "gone"), outside] {
+        std::fs::write(&latin, &broken).unwrap();
+        let r = run(Embed::new().latin_faces(&[("Inter", "Regular")]), Some(&dir), None);
+        assert_eq!(r.result.as_ref().unwrap(), &["Noto Sans Arabic Regular"], "{broken}");
+        assert!(warnings(&r).iter().any(|w| w.contains("not embedding Inter Regular")), "{broken}: {:?}", r.cargo);
+        let r = run(Embed::new().latin_faces(&[("Inter", "Regular")]), Some(&dir), Some("1"));
+        assert!(matches!(r.result, Err(Error::Parse { .. } | Error::Read { .. } | Error::OutsideCheckout { .. })), "{broken}: {:?}", r.result);
+    }
+    // One broken row does not cost the others.
+    std::fs::write(&latin, latin_row("Inter", "Regular", "gone") + &latin_row("Inter", "SemiBold", "inter-semibold")).unwrap();
+    let r = run(Embed::new().latin_faces(INTER), Some(&dir), None);
+    assert_eq!(r.result.as_ref().unwrap(), &["Noto Sans Arabic Regular", "Inter SemiBold"]);
+}
+
+/// A Latin face whose file differs from the row's SHA-256 is unreadable like the tab face: a warning and no face, or
+/// the error naming the Latin manifest when required.
+#[test]
+fn a_latin_face_with_a_wrong_hash_is_not_embedded() {
+    let scratch = Scratch::new("latin-hash");
+    let dir = latin_checkout(&scratch);
+    let good = crate::sha256::file_hex(&dir.join("fonts/inter-semibold.ttf"), 1 << 20).unwrap();
+    let row = |file: &str, hash: &str| format!("Inter | SemiBold | fonts/{file}.ttf | Latn | OFL-1.1 | fonts/OFL.txt | {hash} | src\n");
+    std::fs::write(dir.join("fonts/latin-manifest.txt"), row("inter-semibold", &good)).unwrap();
+    let r = run(Embed::new().latin_faces(&[("Inter", "SemiBold")]), Some(&dir), Some("1"));
+    assert_eq!(r.result.as_ref().unwrap(), &["Noto Sans Arabic Regular", "Inter SemiBold"]);
+    std::fs::write(dir.join("fonts/latin-manifest.txt"), row("inter-semibold", &crate::sha256::hex(b"other font bytes"))).unwrap();
+    let r = run(Embed::new().latin_faces(&[("Inter", "SemiBold")]), Some(&dir), None);
+    assert_eq!(r.result.as_ref().unwrap(), &["Noto Sans Arabic Regular"]);
+    assert!(!r.table.contains("Inter"), "{}", r.table);
+    assert!(warnings(&r).iter().any(|w| w.contains("not embedding Inter SemiBold") && w.contains("SHA-256")), "{:?}", r.cargo);
+    let r = run(Embed::new().latin_faces(&[("Inter", "SemiBold")]), Some(&dir), Some("1"));
+    match r.result {
+        Err(Error::HashMismatch { manifest, .. }) => assert_eq!(manifest, dir.join("fonts/latin-manifest.txt")),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `tab_face` and `latin_faces` naming the same face embed it once, with the `tab` role; a served table leaves the
+/// Latin faces out with a warning.
+#[test]
+fn the_tab_face_named_twice_is_embedded_once_and_a_served_table_warns() {
+    let scratch = Scratch::new("latin-tab-twice");
+    let dir = latin_checkout(&scratch);
+    let latin = dir.join("fonts/latin-manifest.txt");
+    std::fs::write(&latin, latin_row("Inter", "Regular", "inter-regular") + &latin_row("Noto Sans", "Condensed SemiBold", "condensed")).unwrap();
+    let wanted = [("Inter", "Regular"), ("Noto Sans", "Condensed SemiBold")];
+    let r = run(Embed::new().tab_face().latin_faces(&wanted), Some(&dir), Some("1"));
+    assert_eq!(r.result.as_ref().unwrap(), &["Noto Sans Arabic Regular", "Noto Sans Condensed SemiBold", "Inter Regular"]);
+    assert_eq!(r.table.matches("Condensed SemiBold").count(), 1, "{}", r.table);
+    assert!(r.table.contains(r#"role: Some("tab")"#), "{}", r.table);
+    let r = run(Embed::new().latin_faces(&wanted).tab_face(), Some(&dir), Some("1"));
+    assert_eq!(r.result.as_ref().unwrap(), &["Noto Sans Arabic Regular", "Noto Sans Condensed SemiBold", "Inter Regular"]);
+    let r = run(Embed::new().latin_faces(INTER).serve(scratch.0.join("served"), "fonts/"), Some(&dir), Some("1"));
+    assert_eq!(r.result.as_ref().unwrap(), &["Noto Sans Arabic Regular"]);
+    assert!(warnings(&r).iter().any(|w| w.contains("not serving the Latin faces")), "{:?}", r.cargo);
+}

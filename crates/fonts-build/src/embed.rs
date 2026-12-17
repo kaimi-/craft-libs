@@ -55,6 +55,29 @@ fn rerun_if_changed(cargo: &mut Vec<String>, path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// The Latin manifest of the checkout `dir`.
+fn latin_manifest(dir: &Path) -> PathBuf {
+    dir.join("fonts/latin-manifest.txt")
+}
+
+/// How warnings name a face of the Latin manifest: the tab-title face, or `Family Style`.
+fn latin_label(role: Option<&str>, family: &str, style: &str) -> String {
+    if role == Some(TAB_ROLE) { "the tab-title face".to_owned() } else { format!("{family} {style}") }
+}
+
+/// A face of the Latin manifest that can't be embedded: the `error` when required, else a `cargo::warning` naming `what`.
+fn latin_failed(error: Error, what: &str, required: bool, cargo: &mut Vec<String>) -> Result<Vec<Face>, Error> {
+    if required {
+        return Err(error);
+    }
+    cargo.push(format!("cargo::warning=craft-fonts: not embedding {what}: {error}"));
+    Ok(Vec::new())
+}
+
+fn face_label(face: &Face) -> String {
+    latin_label(face.entry.role.as_deref(), &face.entry.family, &face.entry.style)
+}
+
 /// `entry` of `manifest` as a face to embed, once its font file resolves to a file inside the checkout `root` and its
 /// licence file, if it exists, does too.
 fn checked_face(manifest: &Path, dir: &Path, root: &Path, entry: ManifestEntry, cut: bool, cargo: &mut Vec<String>) -> Result<Face, Error> {
@@ -105,6 +128,7 @@ pub struct Embed {
     elsewhere: Vec<String>,
     serve: Option<Serve>,
     tab: bool,
+    latin: Vec<(String, String)>,
 }
 
 /// Where [`Embed::serve`] copies the faces, and the URL prefix they are served under.
@@ -217,6 +241,29 @@ impl Embed {
         self
     }
 
+    /// Also embed these (family, style) faces, such as `("Inter", "Regular")`, from the checkout's
+    /// `fonts/latin-manifest.txt`, the opt-in Latin catalog. An app that draws its interface in one of them does this
+    /// as craft-ui does with [`Embed::tab_face`]. Each face keeps the role its manifest line gives, and the Latin lines
+    /// give none. Calls add up, and a face named twice is embedded once. [`Embed::scripts`] and [`Embed::filter`] do
+    /// not apply to these faces, and they count for no required script. Naming [`TAB_FACE`] here as well as to
+    /// [`Embed::tab_face`] embeds it once, with the `tab` role.
+    ///
+    /// Unlike [`Embed::tab_face`], which an app can leave to checkouts that predate the Latin manifest, these faces
+    /// are asked for by name: a checkout without the manifest, or a manifest without a requested row, is an
+    /// [`Error`] when required, and a `cargo::warning` that embeds the other faces otherwise. A manifest that does
+    /// not parse, or a row whose file is missing or outside the checkout or whose SHA-256 does not match, is an
+    /// [`Error`] when required and a `cargo::warning` that omits only that face otherwise, as for the tab face. A
+    /// [`Embed::serve`] table leaves them out and prints a `cargo::warning`.
+    pub fn latin_faces(mut self, faces: &[(&str, &str)]) -> Self {
+        for (family, style) in faces {
+            let face = ((*family).to_owned(), (*style).to_owned());
+            if !self.latin.contains(&face) {
+                self.latin.push(face);
+            }
+        }
+        self
+    }
+
     /// Read this checkout instead of `CRAFT_FONTS_DIR`.
     pub fn dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.dir = Some(dir.into());
@@ -326,35 +373,71 @@ impl Embed {
         Ok(faces)
     }
 
-    /// The tab-title face of `fonts/latin-manifest.txt` ([`TAB_FACE`]), with the [`TAB_ROLE`] role. A checkout without
-    /// that manifest, or a manifest without the face's row, gives `None` and a `cargo::warning`.
-    fn select_tab_face(&self, dir: &Path, root: &Path, cargo: &mut Vec<String>) -> Result<Option<Face>, Error> {
-        let manifest = dir.join("fonts/latin-manifest.txt");
+    /// The `wanted` (family, style) faces of `fonts/latin-manifest.txt`, each with `role`. A face that cannot be
+    /// embedded is a `cargo::warning` and left out, or an [`Error`] when `required` (the tab-title face asks for it
+    /// only for a manifest or file that is unreadable: `strict` makes a missing manifest or row an error as well).
+    fn select_latin_faces(
+        &self,
+        dir: &Path,
+        root: &Path,
+        wanted: &[(&str, &str)],
+        role: Option<&str>,
+        (required, strict): (bool, bool),
+        cargo: &mut Vec<String>,
+    ) -> Result<Vec<Face>, Error> {
+        let manifest = latin_manifest(dir);
+        let what = |family: &str, style: &str| latin_label(role, family, style);
+        let all = wanted.iter().map(|(family, style)| what(family, style)).collect::<Vec<_>>().join(", ");
         let text = match read_text_bounded(&manifest, MAX_MANIFEST_BYTES) {
             Ok(text) => text,
             Err(source) if source.kind() == io::ErrorKind::NotFound => {
                 // Cargo treats a missing watched file as changed, so the build watches the folder the manifest would be in.
                 rerun_if_changed(cargo, &dir.join("fonts"))?;
-                cargo.push(format!("cargo::warning=craft-fonts: not embedding the tab-title face: {} does not exist", manifest.display()));
-                return Ok(None);
+                if required && strict {
+                    return Err(Error::Read { path: manifest, source });
+                }
+                for (family, style) in wanted {
+                    cargo.push(format!("cargo::warning=craft-fonts: not embedding {}: {} does not exist", what(family, style), manifest.display()));
+                }
+                return Ok(Vec::new());
             }
-            Err(source) => return Err(Error::Read { path: manifest, source }),
+            Err(source) => return latin_failed(Error::Read { path: manifest, source }, &all, required, cargo),
         };
         rerun_if_changed(cargo, &manifest)?;
-        let entries = parse_manifest(&text).map_err(|error| Error::Parse { manifest: manifest.clone(), error })?;
-        let (family, style) = TAB_FACE;
-        let Some(mut entry) = entries.into_iter().find(|entry| entry.family == family && entry.style == style) else {
-            cargo.push(format!("cargo::warning=craft-fonts: not embedding the tab-title face: {} has no {family} {style} row", manifest.display()));
-            return Ok(None);
+        let entries = match parse_manifest(&text) {
+            Ok(entries) => entries,
+            Err(error) => return latin_failed(Error::Parse { manifest: manifest.clone(), error }, &all, required, cargo),
         };
-        entry.role = Some(TAB_ROLE.to_owned());
-        let file = dir.join(&entry.file);
-        if !file.exists() {
-            // Cargo treats a missing watched file as changed, so the build watches the nearest folder that exists.
-            let folder = file.ancestors().skip(1).find(|folder| folder.is_dir()).unwrap_or(dir);
-            rerun_if_changed(cargo, folder)?;
+        let mut faces = Vec::new();
+        for (family, style) in wanted {
+            let Some(mut entry) = entries.iter().find(|entry| entry.family == *family && entry.style == *style).cloned() else {
+                if required && strict {
+                    return Err(Error::MissingFace { manifest, family: (*family).to_owned(), style: (*style).to_owned() });
+                }
+                cargo.push(format!(
+                    "cargo::warning=craft-fonts: not embedding {}: {} has no {family} {style} row",
+                    what(family, style),
+                    manifest.display()
+                ));
+                continue;
+            };
+            if let Some(role) = role {
+                entry.role = Some(role.to_owned());
+            }
+            let file = dir.join(&entry.file);
+            if !file.exists() {
+                // Cargo treats a missing watched file as changed, so the build watches the nearest folder that exists.
+                let folder = file.ancestors().skip(1).find(|folder| folder.is_dir()).unwrap_or(dir);
+                rerun_if_changed(cargo, folder)?;
+            }
+            match checked_face(&manifest, dir, root, entry, false, cargo) {
+                Ok(face) => faces.push(face),
+                Err(error) => {
+                    latin_failed(error, &what(family, style), required, cargo)?;
+                }
+            }
         }
-        checked_face(&manifest, dir, root, entry, false, cargo).map(Some)
+        Ok(faces)
     }
 
     /// The wanted manifest entries with their canonical file paths.
@@ -409,12 +492,15 @@ impl Embed {
         if self.tab && self.serve.is_some() {
             cargo.push("cargo::warning=craft-fonts: not serving the tab-title face: a served table carries no roles".to_owned());
         } else if self.tab {
-            match self.select_tab_face(dir, &root, cargo) {
-                Ok(Some(face)) => faces.push(face),
-                Ok(None) => {}
-                Err(e) if required => return Err(e),
-                Err(e) => cargo.push(format!("cargo::warning=craft-fonts: not embedding the tab-title face: {e}")),
-            }
+            faces.extend(self.select_latin_faces(dir, &root, &[TAB_FACE], Some(TAB_ROLE), (required, false), cargo)?);
+        }
+        // The tab-title face named here too is embedded once, with its role.
+        let latin: Vec<(&str, &str)> =
+            self.latin.iter().map(|(family, style)| (family.as_str(), style.as_str())).filter(|face| !(self.tab && *face == TAB_FACE)).collect();
+        if !latin.is_empty() && self.serve.is_some() {
+            cargo.push("cargo::warning=craft-fonts: not serving the Latin faces: a served table does not carry them".to_owned());
+        } else if !latin.is_empty() {
+            faces.extend(self.select_latin_faces(dir, &root, &latin, None, (required, true), cargo)?);
         }
         if !uncut.is_empty() {
             let why = if self.catalogs.is_some() { "Embed::subset_to was given no translation catalogs" } else { "no translation catalogs" };
@@ -562,10 +648,10 @@ impl Embed {
     }
 
     /// `faces` when `fonts/manifest.txt` gave at least one, covering every script of [`Embed::scripts`]; the tab-title
-    /// face, which neither selection applies to, counts for neither.
+    /// and Latin faces, which neither selection applies to, count for neither.
     fn check_required(&self, dir: &Path, faces: Vec<Face>) -> Result<Vec<Face>, Error> {
         let manifest = dir.join("fonts/manifest.txt");
-        let selected = || faces.iter().filter(|face| face.entry.role.as_deref() != Some(TAB_ROLE));
+        let selected = || faces.iter().filter(|face| face.manifest != latin_manifest(dir));
         if selected().next().is_none() {
             return Err(Error::NoFaces { manifest });
         }
@@ -639,7 +725,7 @@ fn check_hashes(dir: &Path, faces: Vec<Face>, out_file: Option<&Path>, required:
     let mut new: Vec<(String, u64, u128, String)> = Vec::new();
     let mut checked = Vec::with_capacity(faces.len());
     for face in faces {
-        let optional = !required && face.manifest == dir.join("fonts/latin-manifest.txt");
+        let optional = !required && face.manifest == latin_manifest(dir);
         let expected = &face.entry.sha256;
         if !crate::sha256::is_hex_digest(expected) {
             checked.push(face);
@@ -660,7 +746,7 @@ fn check_hashes(dir: &Path, faces: Vec<Face>, out_file: Option<&Path>, required:
                 Err(source) => {
                     let error = Error::Read { path: face.path.clone(), source };
                     if optional {
-                        cargo.push(format!("cargo::warning=craft-fonts: not embedding the tab-title face: {error}"));
+                        cargo.push(format!("cargo::warning=craft-fonts: not embedding {}: {error}", face_label(&face)));
                         continue;
                     }
                     return Err(error);
@@ -675,7 +761,7 @@ fn check_hashes(dir: &Path, faces: Vec<Face>, out_file: Option<&Path>, required:
         if !actual.eq_ignore_ascii_case(expected) {
             let error = Error::HashMismatch { manifest: face.manifest.clone(), file: face.entry.file.clone(), expected: expected.clone(), actual };
             if optional {
-                cargo.push(format!("cargo::warning=craft-fonts: not embedding the tab-title face: {error}"));
+                cargo.push(format!("cargo::warning=craft-fonts: not embedding {}: {error}", face_label(&face)));
                 continue;
             }
             return Err(error);
@@ -953,6 +1039,15 @@ pub enum Error {
         /// The requested script tags no face has.
         scripts: Vec<String>,
     },
+    /// Required, but the Latin manifest has no row for a face [`Embed::latin_faces`] names.
+    MissingFace {
+        /// The Latin manifest.
+        manifest: PathBuf,
+        /// The requested family.
+        family: String,
+        /// The requested style.
+        style: String,
+    },
     /// The generated table can't be written.
     Write {
         /// The file that could not be written.
@@ -1024,6 +1119,9 @@ impl fmt::Display for Error {
             Self::NoFaces { manifest } => write!(f, "{REQUIRED_VAR}=1 but no face in {} was selected", manifest.display()),
             Self::MissingScripts { manifest, scripts } => {
                 write!(f, "{REQUIRED_VAR}=1 but {} has no face for {}", manifest.display(), scripts.join(", "))
+            }
+            Self::MissingFace { manifest, family, style } => {
+                write!(f, "{REQUIRED_VAR}=1 but {} has no {family} {style} row", manifest.display())
             }
             Self::Write { path, source } => write!(f, "cannot write {}: {source}", path.display()),
             Self::NoOutDir => write!(f, "OUT_DIR is not set: call craft-fonts-build from a build script, or pass an absolute out_file"),

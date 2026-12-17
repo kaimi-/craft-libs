@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-fonts-build: `Embed::latin_faces` embeds named faces of the Latin manifest
+
+- `Embed::latin_faces(&[("Inter", "Regular"), ...])` embeds the named (family, style) faces of the
+  checkout's opt-in `fonts/latin-manifest.txt`, so an app can draw its interface in one of them as
+  craft-ui does with the tab-title face. They keep the role their line gives (none), `scripts` and
+  `filter` do not apply, and a missing manifest or row is the new `Error::MissingFace` or a read error
+  when `CRAFT_FONTS_REQUIRED=1` and a `cargo::warning` otherwise. `tab_face` behaves as before.
+
 ### craft-gcode
 
 - `Writer::scan_line` writes one scan line of a sweep or raster pass: a rapid start followed by

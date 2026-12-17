@@ -98,6 +98,14 @@ below), and `Embed::documents(&["Noto Sans", …])` only the families it names (
 - `tab_face()` also embeds Noto Sans Condensed SemiBold from `fonts/latin-manifest.txt`, with the
   role `tab`. `scripts` and `filter` do not apply to it. A checkout without that manifest or its
   row embeds the other faces and prints a warning, even with `CRAFT_FONTS_REQUIRED=1`.
+- `latin_faces(&[("Inter", "Regular"), ("Inter", "SemiBold")])` also embeds these named faces from
+  `fonts/latin-manifest.txt`, each with the role its line gives (the Latin lines give none).
+  `scripts` and `filter` do not apply, and they count for no required script. Asked for by name, a
+  missing manifest or row is an error with `CRAFT_FONTS_REQUIRED=1` and a warning otherwise, unlike
+  `tab_face()`. A manifest that does not parse, a missing or outside file, or a hash mismatch omits
+  only that face with a warning, or is the error when required, as for `tab_face()`. Naming the tab
+  face here too embeds it once, with the `tab` role. A `serve` table leaves these faces out, with a
+  warning.
 
 `write` returns the embedded `ManifestEntry`s, for build-time checks such as "the interface face
 is present". The generated file is a slice expression of `EmbeddedFace { family, style, scripts,
